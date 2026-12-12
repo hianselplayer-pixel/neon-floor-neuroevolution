@@ -266,8 +266,10 @@
       aiEnabled = !aiEnabled;
       aiToggle.classList.toggle('active', aiEnabled);
       aiToggle.textContent = aiEnabled ? "🤖 AI 接管: ON" : "🤖 AI 接管: OFF";
+      trainPanel.style.display = aiEnabled ? 'block' : 'none';
       if (aiEnabled && aiModel) {
         aiHidden = new Array(aiModel.hidden_size || 16).fill(0);
+        genStats.textContent = `模式: 已訓練 RNN-NE (${aiModel.hidden_size} 隱藏神經元) 即時推論中`;
       }
     };
 
@@ -280,9 +282,9 @@
     let trainGen = 1;
     let trainStep = 0;
     let fitHistory = [];
-    let lastBestInput = new Array(IN_SZ).fill(0);
-    let lastBestHid = new Array(HID_SZ).fill(0);
-    let lastBestOut = new Array(OUT_SZ).fill(0);
+    let lastBestInput = new Array(16).fill(0);
+    let lastBestHid = new Array(16).fill(0);
+    let lastBestOut = new Array(4).fill(0);
     let bestTrainGenome = null;
 
     function randn() {
@@ -571,17 +573,18 @@
 
     function drawNNVisualizer() {
       nnCtx.clearRect(0, 0, nnCv.width, nnCv.height);
-      const g = bestTrainGenome || (popAgents[0] && popAgents[0].genome);
+      const g = trainMode ? (bestTrainGenome || (popAgents[0] && popAgents[0].genome)) : aiModel;
       if (!g) return;
+      const hidCount = g.b_h ? g.b_h.length : HID_SZ;
 
       const xIn = 34, xHid = 190, xOut = 340;
       const inYs = Array.from({ length: IN_SZ }, (_, i) => 12 + i * 12.2);
-      const hidYs = Array.from({ length: HID_SZ }, (_, i) => 14 + i * 15.5);
+      const hidYs = Array.from({ length: hidCount }, (_, i) => 12 + i * (176 / Math.max(1, hidCount - 1)));
       const outYs = [44, 84, 124, 164];
       const outLabels = ["◀", "▶", "▲", "⚡"];
 
       // Draw weights (subset for clarity)
-      for (let i = 0; i < HID_SZ; i++) {
+      for (let i = 0; i < hidCount; i++) {
         for (let j = 0; j < IN_SZ; j += 2) {
           const w = g.W_ih[i][j];
           if (Math.abs(w) < 0.25) continue;
@@ -604,10 +607,10 @@
         nnCtx.fillStyle = `rgba(0, 245, 255, ${0.25 + v * 0.75})`;
         nnCtx.beginPath(); nnCtx.arc(xIn, inYs[j], 3.5, 0, Math.PI * 2); nnCtx.fill();
       }
-      for (let i = 0; i < HID_SZ; i++) {
+      for (let i = 0; i < hidCount; i++) {
         const v = Math.min(1, Math.abs(lastBestHid[i] || 0));
         nnCtx.fillStyle = `rgba(240, 171, 252, ${0.25 + v * 0.75})`;
-        nnCtx.beginPath(); nnCtx.arc(xHid, hidYs[i], 5, 0, Math.PI * 2); nnCtx.fill();
+        nnCtx.beginPath(); nnCtx.arc(xHid, hidYs[i], 4.5, 0, Math.PI * 2); nnCtx.fill();
       }
       for (let k = 0; k < OUT_SZ; k++) {
         const active = (lastBestOut[k] || 0) > 0;
@@ -620,6 +623,20 @@
       // Draw Fitness Chart
       fitCtx.clearRect(0, 0, fitCv.width, fitCv.height);
       fitCtx.fillStyle = '#94a3b8'; fitCtx.font = 'bold 11px sans-serif';
+      if (!trainMode && aiEnabled) {
+        fitCtx.fillText('AI 即時輸出訊號 (Output Activations)', 12, 18);
+        const names = ['Left ◀', 'Right ▶', 'Jump ▲', 'Dash ⚡'];
+        for (let k = 0; k < 4; k++) {
+          const val = lastBestOut[k] || 0;
+          const y = 48 + k * 36;
+          fitCtx.fillStyle = '#cbd5e1'; fitCtx.fillText(names[k], 14, y + 4);
+          fitCtx.fillStyle = '#1e293b'; fitCtx.fillRect(80, y - 8, 200, 14);
+          const norm = Math.max(-1, Math.min(1, val / 3));
+          fitCtx.fillStyle = val > 0 ? '#10b981' : '#fb7185';
+          fitCtx.fillRect(180, y - 8, norm * 100, 14);
+        }
+        return;
+      }
       fitCtx.fillText('Fitness 演化曲線 (Best vs Mean)', 12, 18);
       if (fitHistory.length > 1) {
         const maxF = Math.max(500, ...fitHistory.map(f => f.best));
@@ -841,6 +858,10 @@
         for (let j = 0; j < H; j++) sum += aiModel.W_ho[i][j] * aiHidden[j];
         out[i] = sum;
       }
+      out[0] = out[0];
+      lastBestInput = x;
+      lastBestHid = aiHidden;
+      lastBestOut = out;
       keys.l = out[0] > 0;
       keys.r = out[1] > 0;
       keys.j = out[2] > 0;
@@ -1236,6 +1257,7 @@
         ctx.fillRect(player.x + 5 + eyeOffset, eyeY, 4, 5);
         ctx.fillRect(player.x + 15 + eyeOffset, eyeY, 4, 5);
         ctx.restore();
+        if (aiEnabled) drawNNVisualizer();
       }
 
       // Dash Cooldown Bar above player

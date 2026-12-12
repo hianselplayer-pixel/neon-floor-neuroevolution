@@ -237,6 +237,10 @@
     let aiEnabled = false;
     let aiModel = null;
     let aiHidden = null;
+    let aiStuckFrames = 0;
+    let aiLastCheckX = 46;
+    let aiRandomTimer = 0;
+    let aiRandKeys = { l: false, r: false, j: false, d: false };
 
     async function loadAIWeights() {
       try {
@@ -332,6 +336,7 @@
         prevJump: false, prevDash: false,
         inverted: false, wrapped: false, alive: true, won: false,
         fitness: 0, maxX: 46, steps: 0,
+        stuckFrames: 0, lastCheckX: 46, randTimer: 0, randKeys: { l: false, r: false, j: false, d: false },
         h: new Array(HID_SZ).fill(0),
         color: idx === 0 ? '#fde047' : `hsla(${180 + (idx * 5) % 140}, 95%, 60%, 0.45)`
       }));
@@ -346,6 +351,7 @@
             prevJump: false, prevDash: false,
             inverted: false, wrapped: false, alive: true, won: false,
             fitness: 0, maxX: 46, steps: 0,
+            stuckFrames: 0, lastCheckX: 46, randTimer: 0, randKeys: { l: false, r: false, j: false, d: false },
             h: new Array(HID_SZ).fill(0),
             color: i === 0 ? '#fde047' : `hsla(${180 + (i * 5) % 140}, 95%, 60%, 0.45)`
           });
@@ -447,7 +453,33 @@
         lastBestOut = out;
       }
 
-      const kL = out[0] > 0, kR = out[1] > 0, kJ = out[2] > 0, kD = out[3] > 0;
+      let kL = out[0] > 0, kR = out[1] > 0, kJ = out[2] > 0, kD = out[3] > 0;
+
+      // Stuck detection in training mode: inject random key burst if stalled/oscillating
+      if (Math.abs(ag.x - ag.lastCheckX) < 14) {
+        ag.stuckFrames++;
+      } else {
+        ag.stuckFrames = 0;
+        ag.lastCheckX = ag.x;
+      }
+      if (ag.stuckFrames > 38 && ag.randTimer <= 0) {
+        ag.randTimer = 20;
+        ag.stuckFrames = 0;
+        ag.randKeys = {
+          l: Math.random() < 0.5,
+          r: Math.random() < 0.5,
+          j: Math.random() < 0.65,
+          d: Math.random() < 0.35
+        };
+        if (!ag.randKeys.l && !ag.randKeys.r) ag.randKeys.l = true;
+      }
+      if (ag.randTimer > 0) {
+        ag.randTimer--;
+        kL = ag.randKeys.l;
+        kR = ag.randKeys.r;
+        kJ = ag.randKeys.j;
+        kD = ag.randKeys.d;
+      }
       if (level === 2 && ag.x > 215) ag.inverted = true;
       const goL = ag.inverted ? kR : kL;
       const goR = ag.inverted ? kL : kR;
@@ -623,6 +655,7 @@
         gravDir: 1, gravCooldown: 0
       };
       if (aiModel) aiHidden = new Array(aiModel.hidden_size || 16).fill(0);
+      aiStuckFrames = 0; aiLastCheckX = 46; aiRandomTimer = 0;
 
       if (idx === 0) {
         quipBox.textContent = "Level 1: 走到綠色霓虹旗幟，一切都很正常…大概吧。";
@@ -808,6 +841,32 @@
       keys.r = out[1] > 0;
       keys.j = out[2] > 0;
       keys.d = out[3] > 0;
+
+      // Stuck detection: if AI oscillates or stalls (e.g. Level 3 inversion boundary), trigger random keys
+      if (Math.abs(player.x - aiLastCheckX) < 14 && Math.abs(player.y - 260) < 40) {
+        aiStuckFrames++;
+      } else if (Math.abs(player.x - aiLastCheckX) >= 14) {
+        aiStuckFrames = 0;
+        aiLastCheckX = player.x;
+      }
+      if (aiStuckFrames > 42 && aiRandomTimer <= 0) {
+        aiRandomTimer = 22;
+        aiStuckFrames = 0;
+        aiRandKeys = {
+          l: Math.random() < 0.5,
+          r: Math.random() < 0.5,
+          j: Math.random() < 0.65,
+          d: Math.random() < 0.35
+        };
+        if (!aiRandKeys.l && !aiRandKeys.r) aiRandKeys.l = true;
+      }
+      if (aiRandomTimer > 0) {
+        aiRandomTimer--;
+        keys.l = aiRandKeys.l;
+        keys.r = aiRandKeys.r;
+        keys.j = aiRandKeys.j;
+        keys.d = aiRandKeys.d;
+      }
     }
 
     function update() {

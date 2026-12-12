@@ -148,6 +148,7 @@
     <div class="brand">⚡ DON'T TRUST THE FLOOR · NEON</div>
     <div style="font-weight:800; color:#f8fafc;"><span id="lvlTxt">Level 1/8</span></div>
     <div class="hud-right">
+      <button class="ai-btn" id="trainToggle" style="border-color:#ff2bd6;color:#f0abfc;background:rgba(217,70,239,0.12);">🧬 即時神經網路訓練: OFF</button>
       <button class="ai-btn" id="aiToggle">🤖 AI 接管: OFF</button>
       <span style="color:#fb7185;">💀 <span id="deathTxt">0</span></span>
     </div>
@@ -155,6 +156,21 @@
 
   <div class="quip" id="quipBox">Level 1: 走到綠色霓虹旗幟，一切都很正常…大概吧。</div>
   <canvas id="c" width="720" height="380"></canvas>
+
+  <div id="trainPanel" style="display:none; width:100%; max-width:740px; margin-top:10px; padding:12px 16px; border-radius:14px; background:rgba(15,23,42,0.92); border:1px solid #d946ef; box-shadow:0 0 24px rgba(217,70,239,0.2);">
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+      <div style="font-weight:900; color:#f0abfc; font-size:14px;">🧬 Live Neuroevolution (即時神經網路演化訓練)</div>
+      <div style="display:flex; gap:8px; align-items:center; font-size:12px; color:#cbd5e1;">
+        <span id="genStats">Gen: 1 | Alive: 36/36 | Best: 0</span>
+        <button class="ai-btn" id="speedBtn" style="padding:4px 10px;">⚡ 速度: 1x</button>
+        <button class="ai-btn" id="nextLvlTrain" style="padding:4px 10px; border-color:#10b981; color:#6ee7b7;">⏭ 切換關卡</button>
+      </div>
+    </div>
+    <div style="display:flex; gap:12px; flex-wrap:wrap; justify-content:center;">
+      <canvas id="nnCanvas" width="380" height="200" style="background:#050814; border:1px solid #334155; border-radius:10px;"></canvas>
+      <canvas id="fitCanvas" width="310" height="200" style="background:#050814; border:1px solid #334155; border-radius:10px;"></canvas>
+    </div>
+  </div>
 
   <div class="controls-hint">
     <span>移動: <b>A/D</b> 或 <b>←/→</b></span>
@@ -180,6 +196,13 @@
     const deathTxt = document.getElementById('deathTxt');
     const fakeWin = document.getElementById('fakeWin');
     const aiToggle = document.getElementById('aiToggle');
+    const trainToggle = document.getElementById('trainToggle');
+    const trainPanel = document.getElementById('trainPanel');
+    const genStats = document.getElementById('genStats');
+    const speedBtn = document.getElementById('speedBtn');
+    const nextLvlTrain = document.getElementById('nextLvlTrain');
+    const nnCv = document.getElementById('nnCanvas'), nnCtx = nnCv.getContext('2d');
+    const fitCv = document.getElementById('fitCanvas'), fitCtx = fitCv.getContext('2d');
 
     const TOTAL_LEVELS = 8;
     const QUIPS = [
@@ -228,6 +251,7 @@
     }
 
     aiToggle.onclick = async () => {
+      if (trainMode) toggleTrainMode(false);
       if (!aiModel) {
         const ok = await loadAIWeights();
         if (!ok) {
@@ -242,6 +266,342 @@
         aiHidden = new Array(aiModel.hidden_size || 16).fill(0);
       }
     };
+
+    // === Live Neuroevolution Training Mode ===
+    let trainMode = false;
+    let trainSpeed = 1;
+    const POP_SIZE = 36;
+    const IN_SZ = 15, HID_SZ = 12, OUT_SZ = 4;
+    let popAgents = [];
+    let trainGen = 1;
+    let trainStep = 0;
+    let fitHistory = [];
+    let lastBestInput = new Array(IN_SZ).fill(0);
+    let lastBestHid = new Array(HID_SZ).fill(0);
+    let lastBestOut = new Array(OUT_SZ).fill(0);
+    let bestTrainGenome = null;
+
+    function randn() {
+      let u = 0, v = 0;
+      while (u === 0) u = Math.random();
+      while (v === 0) v = Math.random();
+      return Math.sqrt(-2.0 * Math.log(u)) * Math.cos(2.0 * Math.PI * v);
+    }
+
+    function createGenome() {
+      const W_ih = Array.from({ length: HID_SZ }, () => Array.from({ length: IN_SZ }, () => randn() * 0.45));
+      const b_h = new Array(HID_SZ).fill(0);
+      const W_hh = Array.from({ length: HID_SZ }, () => Array.from({ length: HID_SZ }, () => randn() * 0.25));
+      const W_ho = Array.from({ length: OUT_SZ }, () => Array.from({ length: HID_SZ }, () => randn() * 0.45));
+      const b_o = new Array(OUT_SZ).fill(0);
+      return { W_ih, b_h, W_hh, W_ho, b_o };
+    }
+
+    function cloneGenome(g) {
+      return {
+        W_ih: g.W_ih.map(r => r.slice()),
+        b_h: g.b_h.slice(),
+        W_hh: g.W_hh.map(r => r.slice()),
+        W_ho: g.W_ho.map(r => r.slice()),
+        b_o: g.b_o.slice()
+      };
+    }
+
+    function mutateGenome(g, rate = 0.18, sigma = 0.3) {
+      const mutArr = (arr) => {
+        for (let i = 0; i < arr.length; i++) {
+          if (Math.random() < rate) arr[i] = Math.max(-4, Math.min(4, arr[i] + randn() * sigma));
+        }
+      };
+      g.W_ih.forEach(mutArr);
+      mutArr(g.b_h);
+      g.W_hh.forEach(mutArr);
+      g.W_ho.forEach(mutArr);
+      mutArr(g.b_o);
+    }
+
+    function spawnPopulation() {
+      trainStep = 0;
+      loadLevel(level);
+      popAgents = popAgents.map((old, idx) => ({
+        genome: old ? old.genome : createGenome(),
+        x: 46, y: 260, vx: 0, vy: 0, w: 24, h: 24,
+        onGround: false, coyote: 0, facing: 1,
+        canDoubleJump: true, onWall: 0,
+        dashTimer: 0, dashCooldown: 0, gravDir: 1, gravCooldown: 0,
+        prevJump: false, prevDash: false,
+        inverted: false, wrapped: false, alive: true, won: false,
+        fitness: 0, maxX: 46, steps: 0,
+        h: new Array(HID_SZ).fill(0),
+        color: idx === 0 ? '#fde047' : `hsla(${180 + (idx * 5) % 140}, 95%, 60%, 0.45)`
+      }));
+      if (popAgents.length === 0) {
+        for (let i = 0; i < POP_SIZE; i++) {
+          popAgents.push({
+            genome: createGenome(),
+            x: 46, y: 260, vx: 0, vy: 0, w: 24, h: 24,
+            onGround: false, coyote: 0, facing: 1,
+            canDoubleJump: true, onWall: 0,
+            dashTimer: 0, dashCooldown: 0, gravDir: 1, gravCooldown: 0,
+            prevJump: false, prevDash: false,
+            inverted: false, wrapped: false, alive: true, won: false,
+            fitness: 0, maxX: 46, steps: 0,
+            h: new Array(HID_SZ).fill(0),
+            color: i === 0 ? '#fde047' : `hsla(${180 + (i * 5) % 140}, 95%, 60%, 0.45)`
+          });
+        }
+      }
+    }
+
+    function toggleTrainMode(forceState) {
+      trainMode = forceState !== undefined ? forceState : !trainMode;
+      trainToggle.classList.toggle('active', trainMode);
+      trainToggle.textContent = trainMode ? "🧬 即時神經網路訓練: ON" : "🧬 即時神經網路訓練: OFF";
+      trainPanel.style.display = trainMode ? 'block' : 'none';
+      if (trainMode) {
+        if (aiEnabled) {
+          aiEnabled = false;
+          aiToggle.classList.remove('active');
+          aiToggle.textContent = "🤖 AI 接管: OFF";
+        }
+        trainGen = 1;
+        fitHistory = [];
+        popAgents = [];
+        spawnPopulation();
+        quipBox.textContent = `🧬 即時演化訓練中（Level ${level + 1}）：同時模擬 ${POP_SIZE} 個神經網路個體！`;
+      } else {
+        loadLevel(level);
+      }
+    }
+
+    trainToggle.onclick = () => toggleTrainMode();
+    speedBtn.onclick = () => {
+      trainSpeed = trainSpeed === 1 ? 4 : trainSpeed === 4 ? 10 : 1;
+      speedBtn.textContent = `⚡ 速度: ${trainSpeed}x`;
+    };
+    nextLvlTrain.onclick = () => {
+      level = (level + 1) % TOTAL_LEVELS;
+      trainGen = 1;
+      fitHistory = [];
+      popAgents = [];
+      spawnPopulation();
+      quipBox.textContent = `🧬 已切換至 Level ${level + 1} 進行即時神經網路訓練！`;
+    };
+
+    function getAgentSensors(ag) {
+      const dxGoal = (goal.x - ag.x) / 720.0;
+      const dyGoal = (goal.y - ag.y) / 380.0;
+      const lookX = ag.x + (ag.facing > 0 ? ag.w + 18 : -18);
+      let groundAhead = 0, wallAhead = 0;
+      for (const p of platforms) {
+        if (p.dropped) continue;
+        if (lookX >= p.x && lookX <= p.x + p.w) {
+          if (ag.gravDir === 1 && p.y >= ag.y + ag.h - 4 && p.y <= ag.y + ag.h + 45) groundAhead = 1;
+          if (ag.gravDir === -1 && p.y + p.h <= ag.y + 4 && p.y + p.h >= ag.y - 45) groundAhead = 1;
+        }
+        if (lookX >= p.x && lookX <= p.x + p.w && ag.y + ag.h > p.y + 2 && ag.y < p.y + p.h - 2) wallAhead = 1;
+      }
+      let nearestSpikeDx = 1.0;
+      for (const s of spikes) {
+        if (s.hidden) continue;
+        const d = (s.x - ag.x) / 720.0;
+        if (Math.abs(d) < Math.abs(nearestSpikeDx)) nearestSpikeDx = d;
+      }
+      let padDx = 0;
+      if (gravPads.length > 0) {
+        let best = 999;
+        for (const gp of gravPads) { const d = gp.x - ag.x; if (Math.abs(d) < Math.abs(best)) best = d; }
+        padDx = best / 720.0;
+      }
+      return [
+        ag.x / 720.0, ag.y / 380.0, ag.vx / 12.0, ag.vy / 12.0,
+        dxGoal, dyGoal, ag.onGround ? 1 : 0, ag.canDoubleJump ? 1 : 0,
+        ag.dashCooldown <= 0 ? 1 : 0, ag.onWall, ag.gravDir,
+        groundAhead, wallAhead, nearestSpikeDx,
+        level === 3 ? (ag.y - ceilingY) / 380.0 : padDx
+      ];
+    }
+
+    function stepAgent(ag, isBest) {
+      if (!ag.alive || ag.won) return;
+      ag.steps++;
+      const x = getAgentSensors(ag);
+      const g = ag.genome;
+      const newH = new Array(HID_SZ).fill(0);
+      for (let i = 0; i < HID_SZ; i++) {
+        let sum = g.b_h[i];
+        for (let j = 0; j < IN_SZ; j++) sum += g.W_ih[i][j] * x[j];
+        for (let j = 0; j < HID_SZ; j++) sum += g.W_hh[i][j] * ag.h[j];
+        newH[i] = Math.tanh(sum);
+      }
+      ag.h = newH;
+      const out = new Array(OUT_SZ).fill(0);
+      for (let i = 0; i < OUT_SZ; i++) {
+        let sum = g.b_o[i];
+        for (let j = 0; j < HID_SZ; j++) sum += g.W_ho[i][j] * ag.h[j];
+        out[i] = sum;
+      }
+      if (isBest) {
+        lastBestInput = x;
+        lastBestHid = ag.h;
+        lastBestOut = out;
+      }
+
+      const kL = out[0] > 0, kR = out[1] > 0, kJ = out[2] > 0, kD = out[3] > 0;
+      if (level === 2 && ag.x > 215) ag.inverted = true;
+      const goL = ag.inverted ? kR : kL;
+      const goR = ag.inverted ? kL : kR;
+      if (ag.dashCooldown > 0) ag.dashCooldown--;
+      if (ag.gravCooldown > 0) ag.gravCooldown--;
+      const jPress = kJ && !ag.prevJump;
+      const dPress = kD && !ag.prevDash;
+      ag.prevJump = kJ; ag.prevDash = kD;
+
+      if (dPress && ag.dashCooldown <= 0 && ag.dashTimer <= 0) {
+        ag.dashTimer = 8; ag.dashCooldown = 42; ag.vx = ag.facing * 11.5; ag.vy = 0;
+      }
+      if (ag.dashTimer > 0) {
+        ag.dashTimer--; ag.vx = ag.facing * 11.5; ag.vy = 0;
+      } else {
+        if (goL) { ag.vx = -4.2; ag.facing = -1; }
+        else if (goR) { ag.vx = 4.2; ag.facing = 1; }
+        else ag.vx *= 0.72;
+        if (ag.onGround) { ag.coyote = 6; ag.canDoubleJump = true; }
+        else if (ag.coyote > 0) ag.coyote--;
+        if (jPress) {
+          if (ag.coyote > 0) { ag.vy = -9.6 * ag.gravDir; ag.onGround = false; ag.coyote = 0; }
+          else if (ag.onWall !== 0) { ag.vx = -ag.onWall * 6.5; ag.vy = -9.2 * ag.gravDir; ag.facing = -ag.onWall; ag.canDoubleJump = true; }
+          else if (ag.canDoubleJump) { ag.vy = -9.0 * ag.gravDir; ag.canDoubleJump = false; }
+        }
+        ag.vy += 0.52 * ag.gravDir;
+        if (ag.onWall !== 0 && !ag.onGround && ag.vy * ag.gravDir > 2.2) ag.vy = 2.2 * ag.gravDir;
+        ag.vy = Math.max(-12, Math.min(12, ag.vy));
+      }
+
+      ag.x += ag.vx;
+      if (level === 3 && ag.x < -18) { ag.x = cv.width - 30; ag.wrapped = true; }
+      else ag.x = Math.max(0, Math.min(cv.width - ag.w, ag.x));
+      if (ag.x > ag.maxX) ag.maxX = ag.x;
+
+      ag.onWall = 0;
+      for (const p of platforms) {
+        if (p.dropped) continue;
+        if (rectHit(ag, p)) {
+          if (ag.vx > 0) { ag.x = p.x - ag.w; ag.onWall = 1; }
+          else if (ag.vx < 0) { ag.x = p.x + p.w; ag.onWall = -1; }
+        }
+      }
+      ag.y += ag.vy; ag.onGround = false;
+      for (const p of platforms) {
+        if (p.dropped) continue;
+        if (rectHit(ag, p)) {
+          if (ag.vy > 0) { ag.y = p.y - ag.h; ag.vy = 0; if (ag.gravDir === 1) ag.onGround = true; }
+          else if (ag.vy < 0) { ag.y = p.y + p.h; ag.vy = 0; if (ag.gravDir === -1) ag.onGround = true; }
+        }
+      }
+      for (const gp of gravPads) {
+        if (ag.gravCooldown <= 0 && rectHit(ag, gp)) { ag.gravDir *= -1; ag.gravCooldown = 18; ag.canDoubleJump = true; }
+      }
+      if (level === 3 && ag.y < ceilingY + 24) ag.alive = false;
+      for (const s of spikes) { if (!s.hidden && rectHit(ag, s)) ag.alive = false; }
+      if (ag.y > cv.height + 24 || ag.y < -40) ag.alive = false;
+      if (rectHit(ag, goal)) { ag.won = true; ag.alive = false; }
+
+      if (ag.won) ag.fitness = 1000 + (260 - ag.steps) * 2;
+      else if (level === 3) ag.fitness = ag.wrapped ? 650 + Math.max(0, 200 - Math.abs(ag.x - goal.x)) : Math.max(0, (46 - ag.x) * 4);
+      else ag.fitness = (ag.maxX / 720) * 420 + Math.min(ag.steps, 80) * 0.15;
+    }
+
+    function evolvePopulation() {
+      popAgents.sort((a, b) => b.fitness - a.fitness);
+      const bestFit = popAgents[0].fitness;
+      const meanFit = popAgents.reduce((s, a) => s + a.fitness, 0) / POP_SIZE;
+      bestTrainGenome = cloneGenome(popAgents[0].genome);
+      fitHistory.push({ best: bestFit, mean: meanFit });
+      if (fitHistory.length > 50) fitHistory.shift();
+
+      const nextGen = [];
+      for (let i = 0; i < 4; i++) nextGen.push({ genome: cloneGenome(popAgents[i].genome) });
+      while (nextGen.length < POP_SIZE) {
+        const p1 = popAgents[Math.floor(Math.random() * Math.min(10, POP_SIZE))].genome;
+        const child = cloneGenome(p1);
+        mutateGenome(child, 0.18, 0.28);
+        nextGen.push({ genome: child });
+      }
+      popAgents = nextGen;
+      trainGen++;
+      spawnPopulation();
+    }
+
+    function drawNNVisualizer() {
+      nnCtx.clearRect(0, 0, nnCv.width, nnCv.height);
+      const g = bestTrainGenome || (popAgents[0] && popAgents[0].genome);
+      if (!g) return;
+
+      const xIn = 34, xHid = 190, xOut = 340;
+      const inYs = Array.from({ length: IN_SZ }, (_, i) => 12 + i * 12.2);
+      const hidYs = Array.from({ length: HID_SZ }, (_, i) => 14 + i * 15.5);
+      const outYs = [44, 84, 124, 164];
+      const outLabels = ["◀", "▶", "▲", "⚡"];
+
+      // Draw weights (subset for clarity)
+      for (let i = 0; i < HID_SZ; i++) {
+        for (let j = 0; j < IN_SZ; j += 2) {
+          const w = g.W_ih[i][j];
+          if (Math.abs(w) < 0.25) continue;
+          nnCtx.strokeStyle = w > 0 ? `rgba(0, 245, 255, ${Math.min(0.45, Math.abs(w) * 0.2)})` : `rgba(255, 43, 214, ${Math.min(0.45, Math.abs(w) * 0.2)})`;
+          nnCtx.lineWidth = 1;
+          nnCtx.beginPath(); nnCtx.moveTo(xIn, inYs[j]); nnCtx.lineTo(xHid, hidYs[i]); nnCtx.stroke();
+        }
+        for (let i2 = 0; i2 < OUT_SZ; i2++) {
+          const w = g.W_ho[i2][i];
+          if (Math.abs(w) < 0.2) continue;
+          nnCtx.strokeStyle = w > 0 ? `rgba(16, 185, 129, ${Math.min(0.65, Math.abs(w) * 0.35)})` : `rgba(251, 113, 133, ${Math.min(0.65, Math.abs(w) * 0.35)})`;
+          nnCtx.lineWidth = 1.2;
+          nnCtx.beginPath(); nnCtx.moveTo(xHid, hidYs[i]); nnCtx.lineTo(xOut, outYs[i2]); nnCtx.stroke();
+        }
+      }
+
+      // Nodes
+      for (let j = 0; j < IN_SZ; j++) {
+        const v = Math.min(1, Math.abs(lastBestInput[j] || 0));
+        nnCtx.fillStyle = `rgba(0, 245, 255, ${0.25 + v * 0.75})`;
+        nnCtx.beginPath(); nnCtx.arc(xIn, inYs[j], 3.5, 0, Math.PI * 2); nnCtx.fill();
+      }
+      for (let i = 0; i < HID_SZ; i++) {
+        const v = Math.min(1, Math.abs(lastBestHid[i] || 0));
+        nnCtx.fillStyle = `rgba(240, 171, 252, ${0.25 + v * 0.75})`;
+        nnCtx.beginPath(); nnCtx.arc(xHid, hidYs[i], 5, 0, Math.PI * 2); nnCtx.fill();
+      }
+      for (let k = 0; k < OUT_SZ; k++) {
+        const active = (lastBestOut[k] || 0) > 0;
+        nnCtx.fillStyle = active ? '#10b981' : '#334155';
+        nnCtx.beginPath(); nnCtx.arc(xOut, outYs[k], 9, 0, Math.PI * 2); nnCtx.fill();
+        nnCtx.fillStyle = '#fff'; nnCtx.font = 'bold 10px sans-serif';
+        nnCtx.fillText(outLabels[k], xOut + 14, outYs[k] + 4);
+      }
+
+      // Draw Fitness Chart
+      fitCtx.clearRect(0, 0, fitCv.width, fitCv.height);
+      fitCtx.fillStyle = '#94a3b8'; fitCtx.font = 'bold 11px sans-serif';
+      fitCtx.fillText('Fitness 演化曲線 (Best vs Mean)', 12, 18);
+      if (fitHistory.length > 1) {
+        const maxF = Math.max(500, ...fitHistory.map(f => f.best));
+        const plotW = fitCv.width - 28, plotH = fitCv.height - 40;
+        const drawLine = (key, color) => {
+          fitCtx.strokeStyle = color; fitCtx.lineWidth = 2;
+          fitCtx.beginPath();
+          fitHistory.forEach((pt, idx) => {
+            const px = 14 + (idx / Math.max(1, fitHistory.length - 1)) * plotW;
+            const py = fitCv.height - 14 - (pt[key] / maxF) * plotH;
+            if (idx === 0) fitCtx.moveTo(px, py); else fitCtx.lineTo(px, py);
+          });
+          fitCtx.stroke();
+        };
+        drawLine('best', '#00f5ff');
+        drawLine('mean', '#d946ef');
+      }
+    }
 
     function loadLevel(idx) {
       level = idx;
@@ -452,6 +812,25 @@
 
     function update() {
       frameTick++;
+      if (trainMode) {
+        for (let s = 0; s < trainSpeed; s++) {
+          trainStep++;
+          if (level === 3) ceilingY += 0.36;
+          let aliveCnt = 0;
+          let bestFitNow = 0;
+          for (let i = 0; i < popAgents.length; i++) {
+            stepAgent(popAgents[i], i === 0);
+            if (popAgents[i].alive) aliveCnt++;
+            if (popAgents[i].fitness > bestFitNow) bestFitNow = popAgents[i].fitness;
+          }
+          genStats.textContent = `Gen: ${trainGen} | Alive: ${aliveCnt}/${POP_SIZE} | Best: ${bestFitNow.toFixed(0)}`;
+          if (aliveCnt === 0 || trainStep >= 260) {
+            evolvePopulation();
+            break;
+          }
+        }
+        return;
+      }
       if (aiEnabled) stepAI();
 
       if (level === 2 && player.x > 215 && !inverted) {
@@ -758,22 +1137,39 @@
         ctx.restore();
       }
 
-      // Neon Cyber-Runner Player
-      ctx.save();
-      ctx.shadowColor = player.dashTimer > 0 ? '#ff2bd6' : '#00f5ff';
-      ctx.shadowBlur = 18;
-      ctx.fillStyle = '#090d1e';
-      ctx.fillRect(player.x, player.y, player.w, player.h);
-      ctx.strokeStyle = player.dashTimer > 0 ? '#ff2bd6' : '#00f5ff';
-      ctx.lineWidth = 2.5;
-      ctx.strokeRect(player.x, player.y, player.w, player.h);
-      // Glowing Cyber Visor / Eyes
-      const eyeOffset = player.facing > 0 ? 2 : -2;
-      const eyeY = player.gravDir > 0 ? player.y + 7 : player.y + 12;
-      ctx.fillStyle = '#00f5ff';
-      ctx.fillRect(player.x + 5 + eyeOffset, eyeY, 4, 5);
-      ctx.fillRect(player.x + 15 + eyeOffset, eyeY, 4, 5);
-      ctx.restore();
+      // Neon Cyber-Runner Player(s)
+      if (trainMode) {
+        for (let i = popAgents.length - 1; i >= 0; i--) {
+          const ag = popAgents[i];
+          if (!ag.alive && !ag.won) continue;
+          ctx.save();
+          ctx.fillStyle = ag.color;
+          ctx.fillRect(ag.x, ag.y, ag.w, ag.h);
+          if (i === 0) {
+            ctx.strokeStyle = '#fde047';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(ag.x, ag.y, ag.w, ag.h);
+          }
+          ctx.restore();
+        }
+        drawNNVisualizer();
+      } else {
+        ctx.save();
+        ctx.shadowColor = player.dashTimer > 0 ? '#ff2bd6' : '#00f5ff';
+        ctx.shadowBlur = 18;
+        ctx.fillStyle = '#090d1e';
+        ctx.fillRect(player.x, player.y, player.w, player.h);
+        ctx.strokeStyle = player.dashTimer > 0 ? '#ff2bd6' : '#00f5ff';
+        ctx.lineWidth = 2.5;
+        ctx.strokeRect(player.x, player.y, player.w, player.h);
+        // Glowing Cyber Visor / Eyes
+        const eyeOffset = player.facing > 0 ? 2 : -2;
+        const eyeY = player.gravDir > 0 ? player.y + 7 : player.y + 12;
+        ctx.fillStyle = '#00f5ff';
+        ctx.fillRect(player.x + 5 + eyeOffset, eyeY, 4, 5);
+        ctx.fillRect(player.x + 15 + eyeOffset, eyeY, 4, 5);
+        ctx.restore();
+      }
 
       // Dash Cooldown Bar above player
       if (player.dashCooldown > 0) {

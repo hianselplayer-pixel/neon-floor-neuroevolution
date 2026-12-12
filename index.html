@@ -463,15 +463,19 @@
         ag.lastCheckX = ag.x;
       }
       if (ag.stuckFrames > 38 && ag.randTimer <= 0) {
-        ag.randTimer = 20;
+        ag.randTimer = 24;
         ag.stuckFrames = 0;
-        ag.randKeys = {
-          l: Math.random() < 0.5,
-          r: Math.random() < 0.5,
-          j: Math.random() < 0.65,
-          d: Math.random() < 0.35
-        };
-        if (!ag.randKeys.l && !ag.randKeys.r) ag.randKeys.l = true;
+        if (ag.inverted) {
+          ag.randKeys = { l: true, r: false, j: Math.random() < 0.75, d: Math.random() < 0.45 };
+        } else {
+          ag.randKeys = {
+            l: Math.random() < 0.5,
+            r: Math.random() < 0.5,
+            j: Math.random() < 0.65,
+            d: Math.random() < 0.35
+          };
+          if (!ag.randKeys.l && !ag.randKeys.r) ag.randKeys.l = true;
+        }
       }
       if (ag.randTimer > 0) {
         ag.randTimer--;
@@ -850,15 +854,19 @@
         aiLastCheckX = player.x;
       }
       if (aiStuckFrames > 42 && aiRandomTimer <= 0) {
-        aiRandomTimer = 22;
+        aiRandomTimer = 24;
         aiStuckFrames = 0;
-        aiRandKeys = {
-          l: Math.random() < 0.5,
-          r: Math.random() < 0.5,
-          j: Math.random() < 0.65,
-          d: Math.random() < 0.35
-        };
-        if (!aiRandKeys.l && !aiRandKeys.r) aiRandKeys.l = true;
+        if (inverted) {
+          aiRandKeys = { l: true, r: false, j: Math.random() < 0.75, d: Math.random() < 0.45 };
+        } else {
+          aiRandKeys = {
+            l: Math.random() < 0.5,
+            r: Math.random() < 0.5,
+            j: Math.random() < 0.65,
+            d: Math.random() < 0.35
+          };
+          if (!aiRandKeys.l && !aiRandKeys.r) aiRandKeys.l = true;
+        }
       }
       if (aiRandomTimer > 0) {
         aiRandomTimer--;
